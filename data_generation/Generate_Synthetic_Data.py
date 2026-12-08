@@ -7,21 +7,16 @@ import sdv
 from sdv.metadata import Metadata
 from sdv.metadata import SingleTableMetadata
 from sdv.single_table import GaussianCopulaSynthesizer
-
 from pathlib import Path
-import os
+
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
-
-# Dynamically route to the project root based on this file's location
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
-# Define new relative paths and cast to strings for os compatibility
-SOURCE_DIR = str(PROJECT_ROOT / "data" / "raw" / "source")
-OUTPUT_DIR = str(PROJECT_ROOT / "data" / "raw" / "clean")
-METADATA_DIR = str(PROJECT_ROOT / "docs" / "metadata")
+ROOT = Path(__file__).resolve().parent.parent
+BASE_DIR = ROOT / "data" / "SourceTables"
+SOURCE_DIR = BASE_DIR
+METADATA_DIR = ROOT / "data" / "metadata"
 
 # Target number of records required for your project
 TARGET_ROWS = {
@@ -53,7 +48,6 @@ SOURCE_FILES = {
 # CREATE OUTPUT DIRECTORIES
 # ============================================================
 
-os.makedirs(OUTPUT_DIR, exist_ok=True)
 os.makedirs(METADATA_DIR, exist_ok=True)
 
 
@@ -371,7 +365,7 @@ np.random.seed(SEED)
 # OUTPUT DIRECTORIES
 # ============================================================
 
-SYNTHETIC_DIR = OUTPUT_DIR
+SYNTHETIC_DIR = os.path.join(SOURCE_DIR, "Synthetic_Generated_Table_Data")
 
 os.makedirs(SYNTHETIC_DIR, exist_ok=True)
 
@@ -1499,7 +1493,7 @@ for table_name, df in synthetic.items():
 
     output_file = os.path.join(
         SYNTHETIC_DIR,
-        f"{table_name}.csv"
+        f"{table_name}_synthetic.csv"
     )
 
     df.to_csv(

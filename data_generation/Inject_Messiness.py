@@ -3,28 +3,27 @@ import random
 import pandas as pd
 from pathlib import Path
 
-
 # ============================================================
 # CONFIGURATION
 # ============================================================
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent
+BASE_DIR = ROOT / "data" / "SourceTables"   
 
-# Read from the clean directory we just generated
-INPUT_DIR = str(PROJECT_ROOT / "data" / "raw" / "clean")
+INPUT_DIR = os.path.join(
+    BASE_DIR,
+    "Synthetic_Generated_Table_Data"
+)
 
-# Write directly to the messy directory for Bronze ingestion
-OUTPUT_DIR = str(PROJECT_ROOT / "data" / "raw" / "messy")
+OUTPUT_DIR = os.path.join(
+    BASE_DIR,
+    "Synthetic_Messy_Table_Data"
+)
 
-# Store the audit report in the docs folder
-AUDIT_FILE = str(PROJECT_ROOT / "docs" / "messiness_audit.csv")
-
-RANDOM_SEED = 42
-random.seed(RANDOM_SEED)
-
-# Create the output directory automatically if it doesn't exist
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-os.makedirs(os.path.dirname(AUDIT_FILE), exist_ok=True)
+AUDIT_FILE = os.path.join(
+    OUTPUT_DIR,
+    "messiness_audit.csv"
+)
 
 RANDOM_SEED = 42
 
@@ -74,10 +73,10 @@ tables = {}
 
 for filename in os.listdir(INPUT_DIR):
 
-    if filename.endswith(".csv"):
+    if filename.endswith("_synthetic.csv"):
 
         table_name = filename.replace(
-            ".csv",
+            "_synthetic.csv",
             ""
         )
 
@@ -367,7 +366,7 @@ for table_name, df in tables.items():
 
     output_file = os.path.join(
         OUTPUT_DIR,
-        f"{table_name}.csv"
+        f"{table_name}_messy.csv"
     )
 
     df.to_csv(

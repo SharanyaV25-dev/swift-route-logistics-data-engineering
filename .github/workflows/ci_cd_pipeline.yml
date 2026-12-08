@@ -52,9 +52,11 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Deploy Glue Scripts to S3
+      - name: Deploy All Scripts to S3
         run: |
-          aws s3 sync src/glue_jobs/ s3://swiftroute-logistics-de-bucket/scripts/glue/ --exact-timestamps --delete
+          aws s3 cp src/rules.py s3://swiftroute-logistics-de-bucket/scripts/rules.py
+          aws s3 cp src/glue_jobs/silver_etl.py s3://swiftroute-logistics-de-bucket/scripts/silver_etl.py
+          aws s3 cp src/glue_jobs/gold_etl.py s3://swiftroute-logistics-de-bucket/scripts/gold_etl.py
 
       - name: Deploy Airflow DAGs to S3
         run: |

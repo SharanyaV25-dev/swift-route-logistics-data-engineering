@@ -13,7 +13,7 @@ import re
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Folder containing the intentionally messy CSV files
-SOURCE_DIR = PROJECT_ROOT / "data" / "raw" / "messy"
+SOURCE_DIR = PROJECT_ROOT / "data" / "SourceTables" / "Synthetic_Messy_Table_Data"
 
 # Local Bronze layer
 BRONZE_DIR = PROJECT_ROOT / "data" / "bronze"
@@ -47,7 +47,7 @@ def validate_source_directory():
         raise FileNotFoundError(
             f"Source directory does not exist:\n{SOURCE_DIR}"
         )
-    csv_files = list(SOURCE_DIR.glob("*.csv"))
+    csv_files = list(SOURCE_DIR.glob("*_messy.csv"))
     if not csv_files:
         raise FileNotFoundError(
             f"No CSV files found in:\n{SOURCE_DIR}"
@@ -59,6 +59,7 @@ def validate_source_directory():
 # ============================================================
 def get_table_name(file_path):
     table_name = file_path.stem.lower().strip()
+    table_name = re.sub(r'_messy$', '', table_name)
     return re.sub(r'\W+', '_', table_name)
 
 # ============================================================

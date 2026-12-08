@@ -154,8 +154,7 @@ delivery_performance = (
     .join(
         loads.select(
             "load_id",
-            "customer_id",
-            "revenue"
+            "customer_id"
         ),
         on="load_id",
         how="left"
@@ -196,7 +195,6 @@ delivery_performance = (
         "actual_datetime",
         "detention_minutes",
         "on_time_flag",
-        "revenue",
         "trip_status"
     )
 )

@@ -1,0 +1,10 @@
+# Synthetic data generation only (not needed by the pipeline or CI).
+# Install into its own venv so SDV's newer pandas/numpy never touch the PySpark environment:
+#   python -m venv .venv-datagen
+#   .venv-datagen\Scripts\pip install -r requirements-datagen.txt
+#
+# sdv is pinned to 1.x: the generator uses Metadata (added in 1.x) AND
+# SingleTableMetadata (removed in 2.0). Versions below were verified on 2026-12-09.
+sdv==1.39.0
+pandas==2.3.3
+numpy==2.2.6
