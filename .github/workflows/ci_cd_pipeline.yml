@@ -36,6 +36,9 @@ jobs:
       - name: Run PySpark Unit Tests
         run: python -m pytest tests/ -v
 
+      - name: Check Glue wrappers compile
+        run: python -m py_compile jobs/glue/silver_etl.py jobs/glue/gold_etl.py
+
   deploy:
     name: Deploy to AWS S3
     needs: test
@@ -52,11 +55,15 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-1
 
-      - name: Deploy All Scripts to S3
+      - name: Build swiftroute package zip
+        # Glue imports the package from this zip (--extra-py-files)
+        run: cd src && zip -r ../swiftroute.zip swiftroute -x "*__pycache__*"
+
+      - name: Deploy Glue scripts and package to S3
         run: |
-          aws s3 cp src/rules.py s3://swiftroute-logistics-de-bucket/scripts/rules.py
-          aws s3 cp src/glue_jobs/silver_etl.py s3://swiftroute-logistics-de-bucket/scripts/silver_etl.py
-          aws s3 cp src/glue_jobs/gold_etl.py s3://swiftroute-logistics-de-bucket/scripts/gold_etl.py
+          aws s3 cp swiftroute.zip s3://swiftroute-logistics-de-bucket/scripts/swiftroute.zip
+          aws s3 cp jobs/glue/silver_etl.py s3://swiftroute-logistics-de-bucket/scripts/silver_etl.py
+          aws s3 cp jobs/glue/gold_etl.py s3://swiftroute-logistics-de-bucket/scripts/gold_etl.py
 
       - name: Deploy Airflow DAGs to S3
         run: |

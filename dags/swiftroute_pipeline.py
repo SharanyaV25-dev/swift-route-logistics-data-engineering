@@ -9,6 +9,13 @@ S3_BUCKET = "swiftroute-logistics-de-bucket"
 ATHENA_DATABASE = "swiftroute_iceberg"
 ATHENA_OUTPUT_S3 = f"s3://{S3_BUCKET}/athena-results/"
 
+# Passed on every Glue run (run arguments override the job's defaults):
+# the swiftroute package zip built by CI, and Iceberg support.
+GLUE_RUN_ARGS = {
+    "--extra-py-files": f"s3://{S3_BUCKET}/scripts/swiftroute.zip",
+    "--datalake-formats": "iceberg",
+}
+
 default_args = {
     "owner": "data_engineer",
     "depends_on_past": False,
@@ -83,12 +90,9 @@ with DAG(
     run_silver_job = GlueJobOperator(
         task_id="silver_etl",
         job_name="swiftroute-bronze-to-silver-etl",
+        iam_role_name="AWSGlueServiceRole-SwiftRoute",
         script_location=f"s3://{S3_BUCKET}/scripts/silver_etl.py",
-        create_job_kwargs={
-            "DefaultArguments": {
-                "--extra-py-files": f"s3://{S3_BUCKET}/scripts/rules.py"
-            }
-        },
+        script_args=GLUE_RUN_ARGS,
         aws_conn_id="aws_default",
         region_name="us-east-1",
         wait_for_completion=True,
@@ -105,6 +109,7 @@ with DAG(
         job_name="swiftroute-silver-to-gold-etl",
         iam_role_name="AWSGlueServiceRole-SwiftRoute",
         script_location=f"s3://{S3_BUCKET}/scripts/gold_etl.py",
+        script_args=GLUE_RUN_ARGS,
         aws_conn_id="aws_default",
         region_name="us-east-1",
         wait_for_completion=True,
