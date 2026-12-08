@@ -112,10 +112,12 @@ write_gold(load_performance, "gold_load_performance", primary_key="load_id")
 # 2. GOLD DELIVERY PERFORMANCE
 delivery_performance = (
     delivery_events
-    .join(loads.select("load_id", "customer_id", "revenue"), on="load_id", how="left")
+    # Revenue is deliberately NOT carried to event grain: it would repeat per event
+    # and inflate SUM(revenue) ~5x. Revenue lives in gold_load_performance only.
+    .join(loads.select("load_id", "customer_id"), on="load_id", how="left")
     .join(trips.select("trip_id", "driver_id", "truck_id", "trip_status"), on="trip_id", how="left")
     .join(facilities.select(col("facility_id"), "facility_name", "facility_type"), on="facility_id", how="left")
-    .select("event_id", "load_id", "trip_id", "customer_id", "driver_id", "truck_id", "event_type", "facility_id", "facility_name", "facility_type", "location_city", "location_state", "scheduled_datetime", "actual_datetime", "detention_minutes", "on_time_flag", "revenue", "trip_status")
+    .select("event_id", "load_id", "trip_id", "customer_id", "driver_id", "truck_id", "event_type", "facility_id", "facility_name", "facility_type", "location_city", "location_state", "scheduled_datetime", "actual_datetime", "detention_minutes", "on_time_flag", "trip_status")
 )
 write_gold(delivery_performance, "gold_delivery_performance", primary_key="event_id")
 
