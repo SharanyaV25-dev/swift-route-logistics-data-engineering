@@ -1,7 +1,13 @@
 import pytest
 
 from swiftroute import gold
-from swiftroute.quality import DataQualityError, check_grain, reconcile_revenue
+from swiftroute.quality import (
+    DataQualityError,
+    check_grain,
+    check_quarantine_rate,
+    reconcile_batch,
+    reconcile_revenue,
+)
 
 
 @pytest.fixture
@@ -67,3 +73,36 @@ def test_reconcile_revenue_catches_fan_out(spark, small_silver):
     fanned_out = dict(good, gold_load_performance=loads.join(events.select("load_id"), "load_id"))
     with pytest.raises(DataQualityError, match="revenue mismatch"):
         reconcile_revenue(loads, fanned_out)
+
+
+def test_daily_mart_groups_by_scheduled_day(spark):
+    events = spark.createDataFrame(
+        [("E1", "2026-01-01 22:00:00", "2026-01-02 03:00:00", False, 0),   # due Jan 1, delivered Jan 2 (late)
+         ("E2", "2026-01-01 08:00:00", "2026-01-01 08:00:00", True, 0)],
+        "event_id string, scheduled_datetime string, actual_datetime string, on_time_flag boolean, detention_minutes int",
+    ).selectExpr("*", "to_timestamp(scheduled_datetime) as s").drop("scheduled_datetime").withColumnRenamed("s", "scheduled_datetime")
+    [row] = gold.daily_operations(events).collect()
+    assert (str(row.service_date), row.total_events, row.on_time_rate) == ("2026-01-01", 2, 50.0)
+
+
+def _row(**overrides):
+    row = {"batch_id": "b1", "table_name": "loads", "bronze_rows": 100, "quarantined": 3,
+           "duplicates": 2, "inserted": 90, "updated": 4, "unchanged": 1}
+    row.update(overrides)
+    return row
+
+
+def test_reconcile_batch_passes_when_every_row_is_accounted_for():
+    reconcile_batch(_row())
+
+
+def test_reconcile_batch_fails_when_a_row_goes_missing():
+    with pytest.raises(DataQualityError, match="accounted=99"):
+        reconcile_batch(_row(inserted=89))
+
+
+def test_quarantine_rate_gate():
+    check_quarantine_rate(_row(), max_rate=0.05)
+    with pytest.raises(DataQualityError, match="Silver was NOT updated"):
+        check_quarantine_rate(_row(quarantined=6, inserted=87), max_rate=0.05)
+    check_quarantine_rate(_row(bronze_rows=0, quarantined=0, duplicates=0, inserted=0, updated=0, unchanged=0), 0.05)
