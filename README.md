@@ -144,8 +144,9 @@ swift-route-logistics-data-engineering/
 ├── src/swiftroute/                                     # ALL pipeline logic, written once (local + Glue)
 │   ├── config.py                                         # Table specs (PK, casts, rules, FKs) + env settings
 │   ├── rules.py                                          # Business-rule predicates (valid/invalid split)
-│   ├── bronze.py                                         # Land source files unchanged + manifest
-│   ├── silver.py                                         # Standardize -> quarantine -> dedup -> FK checks
+│   ├── bronze.py                                         # Land each batch unchanged + manifest
+│   ├── silver.py                                         # Standardize -> dedup -> validate -> FK checks
+│   ├── pipeline.py                                       # Per-batch MERGE into Silver, Gold rebuild
 │   ├── gold.py                                           # One function per Gold mart (fan-out safe)
 │   ├── quality.py                                        # Grain checks + revenue reconciliation gates
 │   └── io.py                                             # Spark/Iceberg setup, read Bronze, write tables
@@ -228,8 +229,12 @@ pip install -r requirements.txt
 ### 2. Run Medallion Pipeline & Control-Total Reconciliation
 
 ```bash
-python jobs/local/run_pipeline.py              # all stages
-python jobs/local/run_pipeline.py --stage gold # or a single stage
+# one-time: build the two landing batches (needs the generated data, see data_generation/)
+python data_generation/make_batches.py
+
+python jobs/local/run_pipeline.py --reset             # batch 1 then batch 2, from scratch
+python jobs/local/run_pipeline.py --batch 2026-10-02  # re-run one batch: changes nothing (idempotent)
+python jobs/local/run_pipeline.py --stage gold        # rebuild Gold from current Silver
 ```
 
 ### 3. Run Unit Tests & All 6 Production Failure Simulations
