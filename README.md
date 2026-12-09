@@ -141,17 +141,20 @@ swift-route-logistics-data-engineering/
 │   ├── test_child_table_fanout.log                       # Proof Log 2: Child-table fan-out prevention
 │   ├── test_late_corrections_and_restatement.log         # Proof Log 3 & 4: Status corrections & late events
 │   └── test_failure_recovery_and_empty_input.log         # Proof Log 5 & 6: DAG failure recovery & empty input
-├── src/
-│   ├── rules.py                                          # Centralized PySpark transformation & quality rules
-│   ├── bronze_ingestion.py                               # Raw CSV to Bronze layer ingestion
-│   ├── silver_transformation.py                          # Local Silver PySpark pipeline (recency window)
-│   ├── gold_transformation.py                            # Local Gold PySpark pipeline (fan-out safe + reconciliation)
-│   └── glue_jobs/
-│       ├── silver_etl.py                                 # Production AWS Glue job for Silver Iceberg layer
-│       └── gold_etl.py                                   # Production AWS Glue job for Gold Iceberg layer (MERGE INTO)
+├── src/swiftroute/                                     # ALL pipeline logic, written once (local + Glue)
+│   ├── config.py                                         # Table specs (PK, casts, rules, FKs) + env settings
+│   ├── rules.py                                          # Business-rule predicates (valid/invalid split)
+│   ├── bronze.py                                         # Land source files unchanged + manifest
+│   ├── silver.py                                         # Standardize -> quarantine -> dedup -> FK checks
+│   ├── gold.py                                           # One function per Gold mart (fan-out safe)
+│   ├── quality.py                                        # Grain checks + revenue reconciliation gates
+│   └── io.py                                             # Spark/Iceberg setup, read Bronze, write tables
+├── jobs/
+│   ├── local/run_pipeline.py                             # Runs Bronze -> Silver -> Gold on a laptop (local Iceberg)
+│   └── glue/silver_etl.py, gold_etl.py                   # Thin AWS Glue wrappers around src/swiftroute
 ├── tests/
-│   ├── conftest.py                                       # Session-scoped local PySpark test fixture
-│   └── test_silver_rules.py                              # Unit tests for data cleaning & quarantine logic
+│   ├── conftest.py                                       # Session-scoped local PySpark fixture
+│   └── unit/                                             # Unit tests for rules, silver, gold, quality, bronze
 ├── validation/
 │   ├── gold_validation.py                                # Gold schema and row-count validation
 │   ├── test_duplicate_delivery.py                        # Test 1: Duplicate batch idempotency
@@ -225,9 +228,8 @@ pip install -r requirements.txt
 ### 2. Run Medallion Pipeline & Control-Total Reconciliation
 
 ```bash
-python src/bronze_ingestion.py
-python src/silver_transformation.py
-python src/gold_transformation.py
+python jobs/local/run_pipeline.py              # all stages
+python jobs/local/run_pipeline.py --stage gold # or a single stage
 ```
 
 ### 3. Run Unit Tests & All 6 Production Failure Simulations

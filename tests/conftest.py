@@ -1,18 +1,26 @@
+"""Shared pytest fixtures.
+
+Unit tests use a plain local Spark session (no Iceberg jar) so they run fast
+and offline: the package functions only need DataFrames, not tables.
+"""
+import sys
+from pathlib import Path
+
 import pytest
 from pyspark.sql import SparkSession
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+
 @pytest.fixture(scope="session")
 def spark():
-    """Creates a single, local Spark session for all tests."""
-    spark_session = (
-        SparkSession.builder
-        .appName("SwiftRoute-Testing")
-        .master("local[1]") # Use a single thread for predictable testing
+    session = (
+        SparkSession.builder.appName("swiftroute-tests").master("local[1]")
+        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.ui.enabled", "false")
         .getOrCreate()
     )
-    # Reduce logging noise during tests
-    spark_session.sparkContext.setLogLevel("ERROR")
-    
-    yield spark_session
-    
-    spark_session.stop()
+    session.sparkContext.setLogLevel("ERROR")
+    yield session
+    session.stop()
