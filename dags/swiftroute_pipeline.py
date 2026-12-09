@@ -92,7 +92,9 @@ with DAG(
         job_name="swiftroute-bronze-to-silver-etl",
         iam_role_name="AWSGlueServiceRole-SwiftRoute",
         script_location=f"s3://{S3_BUCKET}/scripts/silver_etl.py",
-        script_args=GLUE_RUN_ARGS,
+        # Which landing batch to process: pass {"batch_id": "..."} when
+        # triggering, otherwise the run's logical date.
+        script_args={**GLUE_RUN_ARGS, "--batch_id": "{{ dag_run.conf.get('batch_id', ds) }}"},
         aws_conn_id="aws_default",
         region_name="us-east-1",
         wait_for_completion=True,
