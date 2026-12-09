@@ -1,5 +1,5 @@
 """Data-quality gates. Each one raises DataQualityError so the run fails loudly."""
-from typing import Dict, List
+from typing import Dict
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -45,16 +45,26 @@ def reconcile_revenue(silver_loads: DataFrame, gold: Dict[str, DataFrame], toler
     return expected
 
 
-def silver_report(bronze_counts: Dict[str, int], silver_counts: Dict[str, int], quarantine_counts: Dict[str, int]) -> List[dict]:
-    """One row per table. `removed_as_duplicate` is whatever is left over."""
-    rows = []
-    for table, bronze_n in bronze_counts.items():
-        silver_n, quarantined_n = silver_counts[table], quarantine_counts.get(table, 0)
-        rows.append({
-            "table_name": table,
-            "bronze_rows": bronze_n,
-            "silver_rows": silver_n,
-            "quarantined_rows": quarantined_n,
-            "removed_as_duplicate": bronze_n - silver_n - quarantined_n,
-        })
-    return rows
+def reconcile_batch(row: Dict) -> None:
+    """Every Bronze row of a batch must end up in exactly one bucket:
+
+        bronze = quarantined + duplicates + inserted + updated + unchanged
+
+    `duplicates` is counted independently of the transformation and the
+    change buckets come from a join with the stored table, so a step that
+    drops rows, or a join that fans out, makes this fail.
+    """
+    accounted = row["quarantined"] + row["duplicates"] + row["inserted"] + row["updated"] + row["unchanged"]
+    if accounted != row["bronze_rows"]:
+        raise DataQualityError(
+            f"{row['table_name']} batch {row['batch_id']}: bronze={row['bronze_rows']} but accounted={accounted} {row}"
+        )
+
+
+def check_quarantine_rate(row: Dict, max_rate: float) -> None:
+    """Fail when a feed is broken instead of quietly quarantining most of it."""
+    if row["bronze_rows"] and row["quarantined"] / row["bronze_rows"] > max_rate:
+        raise DataQualityError(
+            f"{row['table_name']} batch {row['batch_id']}: quarantined {row['quarantined']}/{row['bronze_rows']} "
+            f"rows (> {max_rate:.0%}). Silver was NOT updated; inspect the quarantine table."
+        )

@@ -1,25 +1,32 @@
-"""Bronze -> Silver: standardize, quarantine bad rows, deduplicate, check FKs.
+"""Bronze batch -> Silver candidates: pure DataFrame logic, no I/O.
 
-One generic function, `build_silver_table`, handles every table using its
-TableSpec. The steps run in this order (kept identical to the original
-scripts so this refactor changes no numbers; Phase 2 moves dedup first):
+For ONE table and ONE batch, `build_silver_table` runs:
 
-    standardize -> missing PK -> business rule -> dedup -> policy -> FK checks
+    standardize -> missing PK -> dedup (newest wins) -> business rule
+                -> policy (cancel / on-time) -> FK checks  => candidates
+
+Dedup runs BEFORE validation (decision D6). If a carrier sends a valid row
+and then a broken correction of it, the correction is the truth the source
+now claims. Validating first would throw the correction away and silently
+keep the stale row; deduplicating first sends the broken correction to
+quarantine, where someone can see it.
+
+Candidates are then merged into the Silver table by pipeline.py, which
+uses `classify_changes` to count inserts / updates / unchanged rows.
 """
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
-from swiftroute.config import SILVER_TABLES, TableSpec
+from swiftroute.config import TableSpec
 from swiftroute.rules import VALIDITY_RULES, clean_id, split_by_rule
 
 
 @dataclass
 class SilverTableResult:
-    clean: DataFrame
+    candidates: DataFrame
     # (reason, rejected rows) in the order the checks ran
     rejected: List[Tuple[str, DataFrame]] = field(default_factory=list)
 
@@ -60,12 +67,26 @@ def deduplicate_latest(df: DataFrame, primary_key: str, recency_columns=()) -> D
 
 def zero_revenue_for_cancelled(loads: DataFrame) -> DataFrame:
     """A cancelled load earns nothing, whatever revenue the source sent."""
-    if "load_status" not in loads.columns:
-        return loads
     return loads.withColumn(
         "revenue",
         F.when(F.upper(F.col("load_status")) == "CANCELLED", F.lit(0.0)).otherwise(F.col("revenue")),
     )
+
+
+def derive_on_time_flag(events: DataFrame) -> DataFrame:
+    """On time = arrived no later than scheduled (early counts as on time).
+
+    The pipeline owns this definition instead of trusting each source
+    system's flag. On the generated data it matches the source flag exactly.
+    """
+    return events.withColumn("on_time_flag", F.col("actual_datetime") <= F.col("scheduled_datetime"))
+
+
+# Table-specific business policies, applied after validation.
+POLICIES = {
+    "loads": zero_revenue_for_cancelled,
+    "delivery_events": derive_on_time_flag,
+}
 
 
 def split_by_foreign_key(child: DataFrame, column: str, parent: DataFrame) -> Tuple[DataFrame, DataFrame]:
@@ -75,7 +96,7 @@ def split_by_foreign_key(child: DataFrame, column: str, parent: DataFrame) -> Tu
 
 
 # ---------------------------------------------------------------------------
-# One table, then all tables
+# One table, one batch
 # ---------------------------------------------------------------------------
 
 
@@ -83,7 +104,7 @@ def build_silver_table(
     bronze: DataFrame, spec: TableSpec, parents: Optional[Dict[str, DataFrame]] = None
 ) -> SilverTableResult:
     parents = parents or {}
-    result = SilverTableResult(clean=None)
+    result = SilverTableResult(candidates=None)
 
     df = standardize(bronze, spec)
 
@@ -91,57 +112,51 @@ def build_silver_table(
     df, missing_key = df.filter(has_key), df.filter(~has_key)
     result.rejected.append(("missing_primary_key", missing_key))
 
+    df = deduplicate_latest(df, spec.primary_key, spec.recency_columns)
+
     if spec.validity_rule:
         df, invalid = split_by_rule(df, VALIDITY_RULES[spec.validity_rule]())
         result.rejected.append((spec.invalid_reason, invalid))
 
-    df = deduplicate_latest(df, spec.primary_key, spec.recency_columns)
-
-    if spec.name == "loads":
-        df = zero_revenue_for_cancelled(df)
+    if spec.name in POLICIES:
+        df = POLICIES[spec.name](df)
 
     for fk in spec.foreign_keys:
         df, orphans = split_by_foreign_key(df, fk.column, parents[fk.parent])
         result.rejected.append((fk.reason, orphans))
 
-    result.clean = df
+    result.candidates = df
     return result
 
 
-Materialize = Callable[[str, DataFrame, DataFrame], DataFrame]
+def count_duplicates(bronze: DataFrame, spec: TableSpec) -> int:
+    """Rows dedup will remove: keyed rows minus distinct keys.
 
-
-def _keep_in_memory(name: str, clean: DataFrame, quarantine: DataFrame) -> DataFrame:
-    return clean
-
-
-def build_silver(
-    bronze: Dict[str, DataFrame], specs=SILVER_TABLES, materialize: Materialize = _keep_in_memory
-) -> Tuple[Dict[str, DataFrame], Dict[str, DataFrame]]:
-    """Build every Silver table in dependency order.
-
-    `materialize(name, clean, quarantine)` is called as soon as a table is
-    built and returns the DataFrame children should use as their FK parent.
-    Runners pass a function that writes the table and reads it back, so
-    `trips` checks against the stored `loads` table instead of re-running the
-    whole `loads` transformation. Tests use the in-memory default.
-
-    Returns (clean tables, quarantine tables). Each quarantine table holds all
-    rejected rows of one source table with a `quarantine_reason` column.
+    Computed independently of build_silver_table so the batch reconciliation
+    is a real cross-check, not the same arithmetic done twice.
     """
-    clean: Dict[str, DataFrame] = {}
-    quarantine: Dict[str, DataFrame] = {}
-    run_ts = datetime.now(timezone.utc).isoformat()
-
-    for spec in specs:
-        result = build_silver_table(bronze[spec.name], spec, parents=clean)
-        quarantine[spec.name] = _label_rejected(result.rejected, run_ts)
-        clean[spec.name] = materialize(spec.name, result.clean, quarantine[spec.name])
-
-    return clean, quarantine
+    keyed = standardize(bronze, spec).filter(F.col(spec.primary_key).isNotNull())
+    stats = keyed.agg(F.count("*").alias("rows"), F.countDistinct(spec.primary_key).alias("keys")).first()
+    return stats["rows"] - stats["keys"]
 
 
-def _label_rejected(rejected: List[Tuple[str, DataFrame]], run_ts: str) -> DataFrame:
+def classify_changes(candidates: DataFrame, target: DataFrame, primary_key: str, version_column: str) -> DataFrame:
+    """Tag each candidate as insert, update (newer version) or unchanged.
+
+    Uses the same rule as the MERGE: a row only replaces the stored one when
+    its version is strictly newer, so a re-sent old extract changes nothing.
+    """
+    stored = target.select(primary_key, F.col(version_column).alias("_stored_version"))
+    return candidates.join(stored, primary_key, "left").withColumn(
+        "_change",
+        F.when(F.col("_stored_version").isNull(), "insert")
+        .when(F.col(version_column) > F.col("_stored_version"), "update")
+        .otherwise("unchanged"),
+    )
+
+
+def label_rejected(rejected: List[Tuple[str, DataFrame]], run_ts: str) -> DataFrame:
+    """Union all rejected rows of one table with their reason and run time."""
     labelled = [
         df.withColumn("quarantine_reason", F.lit(reason)).withColumn("quarantined_at_utc", F.lit(run_ts))
         for reason, df in rejected

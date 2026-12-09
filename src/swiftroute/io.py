@@ -7,8 +7,9 @@ So `lake.silver.loads` is read and written the same way everywhere.
 from typing import Dict
 
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
-from swiftroute.config import CATALOG, Settings
+from swiftroute.config import BATCH_COLUMN, CATALOG, Settings
 
 ICEBERG_PACKAGE = "org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.6.1"
 
@@ -48,14 +49,18 @@ def glue_spark_conf(settings: Settings) -> Dict[str, str]:
     return conf
 
 
-def read_bronze(spark: SparkSession, settings: Settings, table: str) -> DataFrame:
-    """Read every CSV under bronze/<table>/ as strings (types are set in Silver).
+def read_bronze(spark: SparkSession, settings: Settings, table: str, batch_id: str) -> DataFrame:
+    """Read one batch of one table as strings, tagged with its batch id.
 
     inferSchema is off on purpose: guessing types from messy data is how a
-    column of IDs silently becomes a column of numbers.
+    column of IDs silently becomes a column of numbers. Types are set in Silver.
+    A header-only file is a valid empty batch and returns zero rows.
     """
-    path = f"{settings.bronze_root}/{table}/*.csv"
-    return spark.read.option("header", True).option("inferSchema", False).option("mode", "PERMISSIVE").csv(path)
+    df = (
+        spark.read.option("header", True).option("inferSchema", False).option("mode", "PERMISSIVE")
+        .csv(settings.bronze_path(table, batch_id))
+    )
+    return df.withColumn(BATCH_COLUMN, F.lit(batch_id))
 
 
 def ensure_namespaces(spark: SparkSession, settings: Settings) -> None:
@@ -63,19 +68,47 @@ def ensure_namespaces(spark: SparkSession, settings: Settings) -> None:
         spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {CATALOG}.{db}")
 
 
-def silver_writer(spark: SparkSession, settings: Settings):
-    """Return a `materialize` callback for silver.build_silver that writes
-    the clean and quarantine tables, then hands back the stored clean table."""
-    def materialize(name: str, clean: DataFrame, quarantine: DataFrame) -> DataFrame:
-        replace_table(clean, settings.silver_table(name))
-        replace_table(quarantine, settings.quarantine_table(name))
-        return spark.table(settings.silver_table(name))
-    return materialize
+def table_exists(spark: SparkSession, identifier: str) -> bool:
+    return spark.catalog.tableExists(identifier)
 
 
 def replace_table(df: DataFrame, identifier: str) -> None:
-    """Atomically create or replace an Iceberg v2 table.
+    """Atomically create or replace an Iceberg v2 table (used for Gold).
 
     Readers see either the old snapshot or the new one, never a half-written table.
     """
     df.writeTo(identifier).tableProperty("format-version", "2").createOrReplace()
+
+
+def create_if_missing(spark: SparkSession, df: DataFrame, identifier: str, partition_column: str = None) -> None:
+    """Create an empty Iceberg table with df's schema if it does not exist yet."""
+    if table_exists(spark, identifier):
+        return
+    writer = df.limit(0).writeTo(identifier).tableProperty("format-version", "2")
+    if partition_column:
+        writer = writer.partitionedBy(F.col(partition_column))
+    writer.create()
+
+
+def merge_by_key(spark: SparkSession, df: DataFrame, identifier: str, primary_key: str, version_column: str) -> None:
+    """Upsert into Silver: insert new keys, update a key only if the incoming
+    version is strictly newer. Re-running a batch, or receiving an old extract
+    again, therefore changes nothing (idempotent)."""
+    view = "_merge_src_" + identifier.split(".")[-1]
+    df.createOrReplaceTempView(view)
+    spark.sql(f"""
+        MERGE INTO {identifier} AS t
+        USING {view} AS s
+        ON t.{primary_key} = s.{primary_key}
+        WHEN MATCHED AND s.{version_column} > t.{version_column} THEN UPDATE SET *
+        WHEN NOT MATCHED THEN INSERT *
+    """)
+    spark.catalog.dropTempView(view)
+
+
+def replace_batch_partition(spark: SparkSession, df: DataFrame, identifier: str, batch_id: str) -> None:
+    """Append-only quarantine: keep every batch's rejected rows, but make a
+    re-run of the same batch replace its own rows instead of doubling them."""
+    create_if_missing(spark, df, identifier, partition_column=BATCH_COLUMN)
+    spark.sql(f"DELETE FROM {identifier} WHERE {BATCH_COLUMN} = '{batch_id}'")
+    df.writeTo(identifier).append()
