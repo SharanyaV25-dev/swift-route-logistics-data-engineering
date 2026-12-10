@@ -66,27 +66,27 @@ SwiftRoute ingests, validates, and models raw logistics feeds into ACID-complian
 
 ---
 
-## Engineering Reliability: 6 Production Failure Proofs
+## Engineering Reliability: Failure Scenarios Proven by Tests
 
-Rather than assuming happy-path execution, this pipeline is verified against **six real-world production failure modes**, with reproducible test scripts in `validation/` and execution evidence preserved in `run_logs/`:
+Every scenario runs the **real pipeline on real Iceberg tables** in
+[`tests/scenarios/test_two_batch_pipeline.py`](tests/scenarios/test_two_batch_pipeline.py),
+in CI on every push:
 
-| # | Failure Scenario | How We Break It | Engineering Defense & Pass Condition | Evidence Log |
-| :- | :--- | :--- | :--- | :--- |
-| **1** | **Duplicate Delivery** | Deliver the exact same 100-load batch file twice (simulating upstream network retry). | Gold Iceberg `MERGE INTO` upsert & primary-key grain deduplication preserve exact row count (`100`) and revenue (`$50,250.00`). | [`run_logs/test_duplicate_delivery.log`](run_logs/test_duplicate_delivery.log) |
-| **2** | **Child-Table Fan-Out** | Join 50 parent `loads` (`$50,000` revenue) with 250 child `delivery_events` (5 events/load). | Naive join inflates revenue 5.0x (`$250,000`). Pre-aggregating `delivery_events` by `load_id` before joining preserves `50` rows and `$50,000.00` revenue. | [`run_logs/test_child_table_fanout.log`](run_logs/test_child_table_fanout.log) |
-| **3** | **Order / Load Correction** | Update a prior `COMPLETED` load (`LD00003`, `$1,800`) to `CANCELLED` in a subsequent batch. | Silver recency window (`ROW_NUMBER() OVER (PARTITION BY load_id ORDER BY updated_at DESC)`) selects latest state and restates cancelled revenue to `$0.00`. | [`run_logs/test_late_corrections_and_restatement.log`](run_logs/test_late_corrections_and_restatement.log) |
-| **4** | **Late-Arriving Event** | Deliver a facility scan (`EVT003`, 90m detention) 7 days after its business `event_date`. | Pipeline partitions by **event time** (`event_date`) rather than processing time, accurately restating `2026-10-01` SLA rate (`66.67%`) and avg detention (`40.0m`). | [`run_logs/test_late_corrections_and_restatement.log`](run_logs/test_late_corrections_and_restatement.log) |
-| **5** | **Task Failure & Retry** | Deliberately fail the Silver validation gate in the Airflow DAG, then fix and retry twice. | `TriggerRule.ALL_SUCCESS` blocks `gold_etl` on failure (`UPSTREAM_FAILED`). Subsequent retries complete with zero duplicate rows or double-counted revenue. | [`run_logs/test_failure_recovery_and_empty_input.log`](run_logs/test_failure_recovery_and_empty_input.log) |
-| **6** | **Empty Input Batch** | Deliver a valid header-only (0-row) CSV vs. a malformed CSV missing required columns. | Distinguishes valid holiday empty batches (`EMPTY_VALID_BATCH` warning) from `SCHEMA_CORRUPTION` errors without overwriting downstream marts. | [`run_logs/test_failure_recovery_and_empty_input.log`](run_logs/test_failure_recovery_and_empty_input.log) |
-
-### Production Incident Recovery Note (Sample Post-Mortem)
-* **Incident:** Upstream carrier feed re-transmitted `loads` batch `2026-10-15` while simultaneously delivering 5-day-late detention events.
-* **Observable Impact:** Unprotected joins between `loads` and `delivery_events` multiplied load revenue 5.0x in exploratory queries.
-* **Root Cause:** 1-to-Many cardinality between `loads` (`load_id` grain) and `delivery_events` (`event_id` grain) combined with append-only ingestion.
-* **Fix & Prevention:** Enforced `events_by_load` pre-aggregation at the `load_id` grain prior to joining, implemented Iceberg `MERGE INTO` upserts on primary keys, and added an automated post-transform reconciliation check asserting:
-  `SUM(silver.loads.revenue) == SUM(gold_load_performance.revenue) == SUM(gold_customer_performance.total_revenue)`
-
----
+| # | Scenario | Expected behaviour (asserted) |
+|---|----------|-------------------------------|
+| 1 | Duplicate rows in a batch | Deterministic dedup, newest `updated_at` wins |
+| 2 | Invalid values / orphan foreign keys | Rows quarantined with a reason, per batch |
+| 3 | Revenue correction in a later batch | MERGE updates the row |
+| 4 | Load cancelled after the fact | Status updated, revenue restated to 0 |
+| 5 | Yesterday's rows re-sent | Not newer, so unchanged |
+| 6 | Newest correction is broken | Quarantined; last good version kept (dedup before validate) |
+| 7 | Bad row fixed in a later batch | Recovered as an insert |
+| 8 | Late-arriving event, early arrival | Old service date restated; early arrival counted on time |
+| 9 | Dimension change | Customer status updated |
+| 10 | Table with no changes (header-only file) | Valid empty batch |
+| 11 | Revenue control total | Silver = Gold after every batch |
+| 12 | Same batch processed twice | 0 rows changed, no new Iceberg snapshot, quarantine not doubled |
+| 13 | Broken feed (>5% rejected) | Batch fails **before** Silver is touched; rejects kept for inspection |
 
 ## Table Grain & Data Quality Specification
 
@@ -118,7 +118,7 @@ Rather than assuming happy-path execution, this pipeline is verified against **s
 | **Catalog & Serving** | AWS Glue Data Catalog, Amazon Athena | Centralized metadata schema repository and serverless Presto/Trino SQL engine |
 | **Orchestration** | Apache Airflow 2.10, Docker | DAG with bounded exponential-backoff retries, validation gates, and reconciliation tasks |
 | **DevOps & CI/CD** | GitHub Actions, Git | Automated Pytest gating blocking S3 script/DAG deployment on test failure |
-| **Testing & Proofs** | Pytest, Validation Suite | Unit tests (`tests/`) plus 6 end-to-end engineering failure simulations (`validation/`) |
+| **Testing** | Pytest, GitHub Actions | Unit tests (`tests/unit`) plus end-to-end failure scenarios on real Iceberg tables (`tests/scenarios`) |
 
 ---
 
@@ -136,11 +136,6 @@ swift-route-logistics-data-engineering/
 ├── docs/
 │   ├── messiness_audit.csv                               # Audit log of injected synthetic defects
 │   └── silver_quality_report.csv                         # Row-count & timestamp audit report
-├── run_logs/
-│   ├── test_duplicate_delivery.log                       # Proof Log 1: Duplicate delivery & idempotency
-│   ├── test_child_table_fanout.log                       # Proof Log 2: Child-table fan-out prevention
-│   ├── test_late_corrections_and_restatement.log         # Proof Log 3 & 4: Status corrections & late events
-│   └── test_failure_recovery_and_empty_input.log         # Proof Log 5 & 6: DAG failure recovery & empty input
 ├── src/swiftroute/                                     # ALL pipeline logic, written once (local + Glue)
 │   ├── config.py                                         # Table specs (PK, casts, rules, FKs) + env settings
 │   ├── rules.py                                          # Business-rule predicates (valid/invalid split)
@@ -155,13 +150,8 @@ swift-route-logistics-data-engineering/
 │   └── glue/silver_etl.py, gold_etl.py                   # Thin AWS Glue wrappers around src/swiftroute
 ├── tests/
 │   ├── conftest.py                                       # Session-scoped local PySpark fixture
-│   └── unit/                                             # Unit tests for rules, silver, gold, quality, bronze
-├── validation/
-│   ├── gold_validation.py                                # Gold schema and row-count validation
-│   ├── test_duplicate_delivery.py                        # Test 1: Duplicate batch idempotency
-│   ├── test_child_table_fanout.py                        # Test 2: Child-table fan-out prevention
-│   ├── test_late_corrections_and_restatement.py          # Test 3 & 4: Cancelled loads & 7-day late events
-│   └── test_failure_recovery_and_empty_input.py          # Test 5 & 6: DAG retry safety & empty file guard
+│   ├── unit/                                             # Unit tests for rules, silver, gold, quality, bronze
+│   └── scenarios/                                        # Two-batch pipeline on real Iceberg: 13 failure scenarios
 ├── docker-compose.yaml                                   # Local Airflow deployment configuration
 ├── requirements.txt                                      # Python dependencies
 └── README.md
@@ -241,8 +231,4 @@ python jobs/local/run_pipeline.py --stage gold        # rebuild Gold from curren
 
 ```bash
 python -m pytest tests/ -v
-python validation/test_duplicate_delivery.py
-python validation/test_child_table_fanout.py
-python validation/test_late_corrections_and_restatement.py
-python validation/test_failure_recovery_and_empty_input.py
 ```
