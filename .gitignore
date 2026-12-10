@@ -34,3 +34,7 @@ Thumbs.db
 
 # ---------- Private planning notes ----------
 planning/
+
+# test coverage data
+.coverage
+htmlcov/
