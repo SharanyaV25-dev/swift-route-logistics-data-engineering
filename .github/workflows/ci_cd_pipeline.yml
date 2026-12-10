@@ -33,8 +33,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run PySpark Unit Tests
-        run: python -m pytest tests/ -v
+      - name: Cache Iceberg runtime jar
+        # tests download iceberg-spark-runtime through spark.jars.packages (Ivy)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ivy2
+          key: ivy-iceberg-1.6.1
+
+      - name: Run unit and scenario tests (real Iceberg tables)
+        run: python -m pytest tests/ -v --cov=swiftroute --cov-report=term-missing
 
       - name: Check Glue wrappers compile
         run: python -m py_compile jobs/glue/silver_etl.py jobs/glue/gold_etl.py
