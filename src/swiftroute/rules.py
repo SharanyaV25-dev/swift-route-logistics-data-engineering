@@ -10,6 +10,8 @@ from typing import Callable, Dict, Tuple
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 
+from swiftroute.config import EARLY_ARRIVAL_TOLERANCE_HOURS
+
 
 def clean_id(column: str) -> Column:
     """Trim an ID; empty or whitespace-only strings become NULL."""
@@ -28,10 +30,15 @@ def trip_is_valid() -> Column:
 
 
 def event_is_valid() -> Column:
-    # NOTE: this rejects early arrivals (actual < scheduled). That is a business
-    # bug kept for now so this refactor changes no numbers; fixed in Phase 2.
+    """Both timestamps present, and not absurdly early.
+
+    Arriving before schedule is GOOD service, not bad data, so early arrivals
+    are valid up to EARLY_ARRIVAL_TOLERANCE_HOURS. Beyond that the source
+    clock is wrong (the injected defects are exactly 24 h early).
+    """
     scheduled, actual = F.col("scheduled_datetime"), F.col("actual_datetime")
-    return scheduled.isNotNull() & actual.isNotNull() & (actual >= scheduled)
+    earliest_plausible = scheduled - F.expr(f"INTERVAL {EARLY_ARRIVAL_TOLERANCE_HOURS} HOURS")
+    return scheduled.isNotNull() & actual.isNotNull() & (actual >= earliest_plausible)
 
 
 VALIDITY_RULES: Dict[str, Callable[[], Column]] = {

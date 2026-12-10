@@ -29,8 +29,8 @@ class TableSpec:
     casts: Dict[str, str] = field(default_factory=dict)
     date_columns: Tuple[str, ...] = ()
     timestamp_columns: Tuple[str, ...] = ()
-    # Dedup tie-break: when a key repeats, the row with the newest value in
-    # these columns wins (checked in order).
+    # Dedup within a batch: when a key repeats, the row with the newest value
+    # in these columns wins (checked in order; updated_at first).
     recency_columns: Tuple[str, ...] = ()
     # Name of a validity rule in rules.VALIDITY_RULES, plus its quarantine reason.
     validity_rule: Optional[str] = None
@@ -38,6 +38,17 @@ class TableSpec:
     foreign_keys: Tuple[ForeignKey, ...] = ()
     is_fact: bool = False
 
+
+# ---------------------------------------------------------------------------
+# Pipeline-wide constants
+# ---------------------------------------------------------------------------
+
+VERSION_COLUMN = "updated_at"   # source system's last-change time; newest wins
+BATCH_COLUMN = "_batch_id"      # which landing batch a row came from (lineage)
+MAX_QUARANTINE_RATE = 0.05      # fail the batch if >5% of a table's rows are rejected
+# An event recorded up to 12 h before schedule is a real early arrival;
+# earlier than that is a clock/timezone error in the source system.
+EARLY_ARRIVAL_TOLERANCE_HOURS = 12
 
 # Order matters: parents are built before the children that reference them.
 SILVER_TABLES: List[TableSpec] = [
@@ -47,6 +58,7 @@ SILVER_TABLES: List[TableSpec] = [
         id_columns=("customer_id",),
         casts={"annual_revenue_potential": "double"},
         date_columns=("contract_start_date",),
+        timestamp_columns=("updated_at",),
         recency_columns=("updated_at", "contract_start_date"),
     ),
     TableSpec(
@@ -54,6 +66,7 @@ SILVER_TABLES: List[TableSpec] = [
         primary_key="facility_id",
         id_columns=("facility_id",),
         casts={"latitude": "double", "longitude": "double"},
+        timestamp_columns=("updated_at",),
         recency_columns=("updated_at",),
     ),
     TableSpec(
@@ -66,6 +79,7 @@ SILVER_TABLES: List[TableSpec] = [
             "fuel_surcharge_rate": "double",
             "typical_transit_days": "double",
         },
+        timestamp_columns=("updated_at",),
         recency_columns=("updated_at",),
     ),
     TableSpec(
@@ -74,6 +88,7 @@ SILVER_TABLES: List[TableSpec] = [
         id_columns=("driver_id",),
         casts={"years_experience": "int"},
         date_columns=("hire_date", "termination_date"),
+        timestamp_columns=("updated_at",),
         recency_columns=("updated_at", "termination_date", "hire_date"),
     ),
     TableSpec(
@@ -82,6 +97,7 @@ SILVER_TABLES: List[TableSpec] = [
         id_columns=("truck_id",),
         casts={"model_year": "int", "acquisition_mileage": "bigint", "tank_capacity_gallons": "double"},
         date_columns=("acquisition_date",),
+        timestamp_columns=("updated_at",),
         recency_columns=("updated_at", "acquisition_date"),
     ),
     TableSpec(
@@ -151,7 +167,7 @@ GOLD_GRAIN: Dict[str, str] = {
     "gold_facility_performance": "facility_id",
     "gold_route_performance": "route_id",
     "gold_customer_performance": "customer_id",
-    "gold_daily_operations": "event_date",
+    "gold_daily_operations": "service_date",
 }
 
 # ---------------------------------------------------------------------------
@@ -168,6 +184,9 @@ class Settings:
     silver_db: str
     gold_db: str
     quarantine_db: str
+
+    def bronze_path(self, table: str, batch_id: str) -> str:
+        return f"{self.bronze_root}/{table}/batch_id={batch_id}/*.csv"
 
     def silver_table(self, name: str) -> str:
         return f"{CATALOG}.{self.silver_db}.{name}"

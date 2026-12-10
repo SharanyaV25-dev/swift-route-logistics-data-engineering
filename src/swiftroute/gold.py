@@ -180,19 +180,22 @@ def customer_performance(loads: DataFrame, customers: DataFrame) -> DataFrame:
 
 
 def daily_operations(events: DataFrame) -> DataFrame:
-    """Grain: one row per event_date.
+    """Grain: one row per service_date (the day the stop was SCHEDULED).
 
-    NOTE: groups by the ACTUAL arrival date; Phase 2 reviews whether the
-    business wants scheduled date instead.
+    An SLA report asks "of the stops due on day X, how many were on time?".
+    Grouping by actual arrival date would move a late delivery into the day
+    it finally happened and make the late day look better than it was.
+    Late-arriving events restate their original service_date, which is why
+    Gold is rebuilt in full on every run.
     """
     return (
-        events.groupBy(F.col("actual_datetime").cast("date").alias("event_date")).agg(
+        events.groupBy(F.col("scheduled_datetime").cast("date").alias("service_date")).agg(
             F.count("*").alias("total_events"),
             F.sum(on_time_count_expr()).alias("on_time_events"),
             F.avg("detention_minutes").alias("avg_detention_minutes"),
         )
         .withColumn("on_time_rate", F.round(F.col("on_time_events") / F.col("total_events") * 100, 2))
-        .select("event_date", "total_events", "on_time_events", "on_time_rate", "avg_detention_minutes")
+        .select("service_date", "total_events", "on_time_events", "on_time_rate", "avg_detention_minutes")
     )
 
 
