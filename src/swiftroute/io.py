@@ -64,27 +64,43 @@ def read_bronze(spark: SparkSession, settings: Settings, table: str, batch_id: s
 
 
 def ensure_namespaces(spark: SparkSession, settings: Settings) -> None:
+    # SCHEMA, DATABASE and NAMESPACE are synonyms; SCHEMA works in Iceberg and Unity Catalog.
     for db in {settings.silver_db, settings.gold_db, settings.quarantine_db}:
-        spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {CATALOG}.{db}")
+        spark.sql(f"CREATE SCHEMA IF NOT EXISTS {settings.catalog}.{db}")
 
 
 def table_exists(spark: SparkSession, identifier: str) -> bool:
     return spark.catalog.tableExists(identifier)
 
 
-def replace_table(df: DataFrame, identifier: str) -> None:
-    """Atomically create or replace an Iceberg v2 table (used for Gold).
+def _writer(df: DataFrame, identifier: str, settings: Settings = None):
+    """DataFrameWriterV2 with format-specific table properties.
 
-    Readers see either the old snapshot or the new one, never a half-written table.
+    Iceberg needs format-version 2 for row-level MERGE/DELETE; Delta (the
+    Databricks default format) needs nothing extra.
     """
-    df.writeTo(identifier).tableProperty("format-version", "2").createOrReplace()
+    writer = df.writeTo(identifier)
+    if settings is None or settings.table_format == "iceberg":
+        writer = writer.tableProperty("format-version", "2")
+    return writer
 
 
-def create_if_missing(spark: SparkSession, df: DataFrame, identifier: str, partition_column: str = None) -> None:
-    """Create an empty Iceberg table with df's schema if it does not exist yet."""
+def replace_table(df: DataFrame, identifier: str, settings: Settings = None) -> None:
+    """Atomically create or replace a table (used for Gold).
+
+    Readers see either the old version or the new one, never a half-written
+    table (Iceberg snapshot / Delta transaction-log commit).
+    """
+    _writer(df, identifier, settings).createOrReplace()
+
+
+def create_if_missing(
+    spark: SparkSession, df: DataFrame, identifier: str, partition_column: str = None, settings: Settings = None
+) -> None:
+    """Create an empty table with df's schema if it does not exist yet."""
     if table_exists(spark, identifier):
         return
-    writer = df.limit(0).writeTo(identifier).tableProperty("format-version", "2")
+    writer = _writer(df.limit(0), identifier, settings)
     if partition_column:
         writer = writer.partitionedBy(F.col(partition_column))
     writer.create()
@@ -106,9 +122,11 @@ def merge_by_key(spark: SparkSession, df: DataFrame, identifier: str, primary_ke
     spark.catalog.dropTempView(view)
 
 
-def replace_batch_partition(spark: SparkSession, df: DataFrame, identifier: str, batch_id: str) -> None:
+def replace_batch_partition(
+    spark: SparkSession, df: DataFrame, identifier: str, batch_id: str, settings: Settings = None
+) -> None:
     """Append-only quarantine: keep every batch's rejected rows, but make a
     re-run of the same batch replace its own rows instead of doubling them."""
-    create_if_missing(spark, df, identifier, partition_column=BATCH_COLUMN)
+    create_if_missing(spark, df, identifier, partition_column=BATCH_COLUMN, settings=settings)
     spark.sql(f"DELETE FROM {identifier} WHERE {BATCH_COLUMN} = '{batch_id}'")
     df.writeTo(identifier).append()
