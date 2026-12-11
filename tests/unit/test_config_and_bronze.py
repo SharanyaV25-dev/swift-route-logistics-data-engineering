@@ -69,3 +69,17 @@ def test_missing_table_or_empty_file_stops_the_run(tmp_path):
     broken = _batch(tmp_path, "2026-10-02", {"loads.csv": ""})
     with pytest.raises(ValueError, match="no header"):
         land_batch(broken, tmp_path / "bronze", ["loads"])
+
+
+def test_settings_build_table_names_from_their_catalog():
+    from swiftroute.config import Settings, databricks_settings
+
+    local = Settings(bronze_root="b", warehouse="w", silver_db="silver", gold_db="gold", quarantine_db="q")
+    assert local.silver_table("loads") == "lake.silver.loads"          # Iceberg default
+    assert (local.table_format, local.use_cache) == ("iceberg", True)
+
+    dbx = databricks_settings("/Volumes/workspace/default/swiftroute")
+    assert dbx.silver_table("loads") == "workspace.swiftroute_silver.loads"
+    assert dbx.bronze_path("loads", "2026-10-01") == \
+        "/Volumes/workspace/default/swiftroute/bronze/loads/batch_id=2026-10-01/*.csv"
+    assert (dbx.table_format, dbx.use_cache) == ("delta", False)

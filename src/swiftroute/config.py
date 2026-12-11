@@ -171,31 +171,35 @@ GOLD_GRAIN: Dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Environment settings: the ONLY thing that differs between laptop and Glue
+# Environment settings: the ONLY thing that differs between laptop, Glue
+# and Databricks
 # ---------------------------------------------------------------------------
 
-CATALOG = "lake"  # Spark catalog name, same in both environments
+CATALOG = "lake"  # Iceberg catalog name used on the laptop and on Glue
 
 
 @dataclass(frozen=True)
 class Settings:
-    bronze_root: str        # folder/prefix holding bronze/<table>/*.csv
-    warehouse: str          # Iceberg warehouse root
+    bronze_root: str        # folder/prefix holding bronze/<table>/batch_id=<id>/*.csv
+    warehouse: str          # Iceberg warehouse root (unused on Databricks)
     silver_db: str
     gold_db: str
     quarantine_db: str
+    catalog: str = CATALOG          # "lake" (Iceberg) or e.g. "workspace" (Databricks Unity Catalog)
+    table_format: str = "iceberg"   # "iceberg" or "delta": only changes table properties
+    use_cache: bool = True          # Databricks serverless does not allow DataFrame.cache()
 
     def bronze_path(self, table: str, batch_id: str) -> str:
         return f"{self.bronze_root}/{table}/batch_id={batch_id}/*.csv"
 
     def silver_table(self, name: str) -> str:
-        return f"{CATALOG}.{self.silver_db}.{name}"
+        return f"{self.catalog}.{self.silver_db}.{name}"
 
     def gold_table(self, name: str) -> str:
-        return f"{CATALOG}.{self.gold_db}.{name}"
+        return f"{self.catalog}.{self.gold_db}.{name}"
 
     def quarantine_table(self, name: str) -> str:
-        return f"{CATALOG}.{self.quarantine_db}.{name}"
+        return f"{self.catalog}.{self.quarantine_db}.{name}"
 
 
 S3_BUCKET = "swiftroute-logistics-de-bucket"
@@ -220,4 +224,22 @@ def local_settings(project_root) -> Settings:
         silver_db="silver",
         gold_db="gold",
         quarantine_db="quarantine",
+    )
+
+
+def databricks_settings(volume_root: str, catalog: str = "workspace") -> Settings:
+    """Databricks (Free Edition, serverless): Unity Catalog + Delta Lake.
+
+    `volume_root` is a Unity Catalog Volume, e.g. /Volumes/workspace/default/swiftroute.
+    Volumes are mounted as a normal folder, so bronze.land_batch works unchanged.
+    """
+    return Settings(
+        bronze_root=f"{volume_root}/bronze",
+        warehouse="",
+        silver_db="swiftroute_silver",
+        gold_db="swiftroute_gold",
+        quarantine_db="swiftroute_quarantine",
+        catalog=catalog,
+        table_format="delta",
+        use_cache=False,
     )
