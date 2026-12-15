@@ -1,11 +1,13 @@
 from datetime import datetime, timedelta
-import boto3
 from airflow import DAG
 from airflow.operators.python import PythonOperator
+from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 from airflow.utils.trigger_rule import TriggerRule
 
 S3_BUCKET = "swiftroute-logistics-de-bucket"
+AWS_CONN_ID = "aws_default"  # Airflow connection that holds the AWS credentials
+AWS_REGION = "us-east-1"
 ATHENA_DATABASE = "swiftroute_iceberg"
 ATHENA_OUTPUT_S3 = f"s3://{S3_BUCKET}/athena-results/"
 
@@ -33,7 +35,8 @@ def verify_silver_quality_gate(**context):
     Verifies that Silver Iceberg metadata/files exist in S3 before allowing
     downstream Gold publishing to execute. If validation fails, Gold is blocked.
     """
-    s3_client = boto3.client("s3", region_name="us-east-1")
+    # Same Airflow connection as the Glue tasks, not boto3's own credential lookup
+    s3_client = S3Hook(aws_conn_id=AWS_CONN_ID, region_name=AWS_REGION).get_conn()
     required_tables = ["loads", "trips", "delivery_events", "customers", "routes"]
 
     for table in required_tables:
@@ -57,7 +60,8 @@ def verify_gold_reconciliation(**context):
     Verifies that Gold Iceberg tables were published cleanly and logs control-total
     audit confirmation.
     """
-    s3_client = boto3.client("s3", region_name="us-east-1")
+    # Same Airflow connection as the Glue tasks, not boto3's own credential lookup
+    s3_client = S3Hook(aws_conn_id=AWS_CONN_ID, region_name=AWS_REGION).get_conn()
     gold_tables = [
         "gold_load_performance",
         "gold_customer_performance",
@@ -95,8 +99,8 @@ with DAG(
         # Which landing batch to process: pass {"batch_id": "..."} when
         # triggering, otherwise the run's logical date.
         script_args={**GLUE_RUN_ARGS, "--batch_id": "{{ dag_run.conf.get('batch_id', ds) }}"},
-        aws_conn_id="aws_default",
-        region_name="us-east-1",
+        aws_conn_id=AWS_CONN_ID,
+        region_name=AWS_REGION,
         wait_for_completion=True,
     )
 
@@ -112,8 +116,8 @@ with DAG(
         iam_role_name="AWSGlueServiceRole-SwiftRoute",
         script_location=f"s3://{S3_BUCKET}/scripts/gold_etl.py",
         script_args=GLUE_RUN_ARGS,
-        aws_conn_id="aws_default",
-        region_name="us-east-1",
+        aws_conn_id=AWS_CONN_ID,
+        region_name=AWS_REGION,
         wait_for_completion=True,
         trigger_rule=TriggerRule.ALL_SUCCESS,
     )
