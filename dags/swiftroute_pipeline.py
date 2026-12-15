@@ -1,14 +1,27 @@
 from datetime import datetime, timedelta
 from airflow import DAG
+from airflow.exceptions import AirflowFailException
 from airflow.operators.python import PythonOperator
-from airflow.providers.amazon.aws.hooks.s3 import S3Hook
+from airflow.providers.amazon.aws.hooks.athena import AthenaHook
 from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
 from airflow.utils.trigger_rule import TriggerRule
+
+from reconciliation_check import (
+    GOLD_KEYS,
+    SILVER_KEYS,
+    ReconciliationError,
+    check_keys,
+    check_revenue,
+    key_check_sql,
+    revenue_sql,
+)
 
 S3_BUCKET = "swiftroute-logistics-de-bucket"
 AWS_CONN_ID = "aws_default"  # Airflow connection that holds the AWS credentials
 AWS_REGION = "us-east-1"
-ATHENA_DATABASE = "swiftroute_iceberg"
+# Same names as GLUE_SETTINGS in src/swiftroute/config.py (a unit test compares them)
+SILVER_DB = "swiftroute_silver"
+GOLD_DB = "swiftroute_gold"
 ATHENA_OUTPUT_S3 = f"s3://{S3_BUCKET}/athena-results/"
 
 # Passed on every Glue run (run arguments override the job's defaults):
@@ -29,56 +42,41 @@ default_args = {
 }
 
 
-def verify_silver_quality_gate(**context):
-    """
-    Pre-publish validation gate between Silver and Gold.
-    Verifies that Silver Iceberg metadata/files exist in S3 before allowing
-    downstream Gold publishing to execute. If validation fails, Gold is blocked.
-    """
+def run_athena_query(sql):
+    """Run one query in Athena and return its rows (header removed)."""
     # Same Airflow connection as the Glue tasks, not boto3's own credential lookup
-    s3_client = S3Hook(aws_conn_id=AWS_CONN_ID, region_name=AWS_REGION).get_conn()
-    required_tables = ["loads", "trips", "delivery_events", "customers", "routes"]
+    hook = AthenaHook(aws_conn_id=AWS_CONN_ID, region_name=AWS_REGION)
+    query_id = hook.run_query(
+        query=sql,
+        query_context={"Database": SILVER_DB},
+        result_configuration={"OutputLocation": ATHENA_OUTPUT_S3},
+    )
+    state = hook.poll_query_status(query_id, max_polling_attempts=60, sleep_time=5)
+    if state != "SUCCEEDED":
+        raise RuntimeError(f"Athena query {query_id} ended as {state}: {hook.get_state_change_reason(query_id)}")
+    rows = hook.get_query_results(query_id)["ResultSet"]["Rows"]
+    return [[cell.get("VarCharValue") for cell in row["Data"]] for row in rows[1:]]
 
-    for table in required_tables:
-        response = s3_client.list_objects_v2(
-            Bucket=S3_BUCKET,
-            Prefix=f"silver/{table}/",
-            MaxKeys=1,
-        )
-        if response.get("KeyCount", 0) == 0:
-            raise ValueError(
-                f"[VALIDATION GATE FAILED] Silver table '{table}' is missing or empty in S3. "
-                f"Blocking downstream Gold publish."
-            )
 
-    print("[PASS] Silver quality gate verified all required entities. Proceeding to Gold publish.")
+def verify_silver_quality_gate(**context):
+    """Before Gold: every Silver table has rows and one row per key."""
+    rows = run_athena_query(key_check_sql(SILVER_DB, SILVER_KEYS))
+    try:
+        print(f"[PASS] Silver rows per table: {check_keys(rows, SILVER_KEYS)}")
+    except ReconciliationError as error:
+        # Bad data stays bad on a retry, so fail now and block Gold
+        raise AirflowFailException(f"[SILVER GATE FAILED] {error}")
 
 
 def verify_gold_reconciliation(**context):
-    """
-    Post-publish reconciliation gate.
-    Verifies that Gold Iceberg tables were published cleanly and logs control-total
-    audit confirmation.
-    """
-    # Same Airflow connection as the Glue tasks, not boto3's own credential lookup
-    s3_client = S3Hook(aws_conn_id=AWS_CONN_ID, region_name=AWS_REGION).get_conn()
-    gold_tables = [
-        "gold_load_performance",
-        "gold_customer_performance",
-        "gold_delivery_performance",
-        "gold_daily_operations",
-    ]
-
-    for table in gold_tables:
-        response = s3_client.list_objects_v2(
-            Bucket=S3_BUCKET,
-            Prefix=f"gold/{table}/",
-            MaxKeys=1,
-        )
-        if response.get("KeyCount", 0) == 0:
-            raise ValueError(f"[RECONCILIATION FAILED] Published Gold table '{table}' not found in S3.")
-
-    print("[PASS] Post-publish Gold control total & snapshot verification complete.")
+    """After Gold: one row per key in every mart, and revenue equal to Silver."""
+    rows = run_athena_query(key_check_sql(GOLD_DB, GOLD_KEYS))
+    revenue = run_athena_query(revenue_sql(SILVER_DB, GOLD_DB))[0]
+    try:
+        print(f"[PASS] Gold rows per mart: {check_keys(rows, GOLD_KEYS)}")
+        print(f"[PASS] Revenue matches in Silver and Gold: {check_revenue(revenue):,.2f}")
+    except ReconciliationError as error:
+        raise AirflowFailException(f"[GOLD RECONCILIATION FAILED] {error}")
 
 
 with DAG(
