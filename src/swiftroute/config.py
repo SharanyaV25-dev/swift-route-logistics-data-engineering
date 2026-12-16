@@ -207,9 +207,10 @@ S3_BUCKET = "swiftroute-logistics-de-bucket"
 GLUE_SETTINGS = Settings(
     bronze_root=f"s3://{S3_BUCKET}/bronze",
     warehouse=f"s3://{S3_BUCKET}/warehouse",
-    # One Glue database keeps the existing Athena tables where they are.
-    silver_db="swiftroute_iceberg",
-    gold_db="swiftroute_iceberg",
+    # Separate from the older swiftroute_iceberg database: its tables have no
+    # updated_at / _batch_id columns, so MERGE cannot run on them.
+    silver_db="swiftroute_silver",
+    gold_db="swiftroute_gold",
     quarantine_db="swiftroute_quarantine",
 )
 

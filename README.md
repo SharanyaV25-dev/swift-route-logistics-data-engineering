@@ -172,7 +172,7 @@ SELECT
     ROUND(avg_trip_duration_hours, 2) AS avg_duration_hrs,
     fuel_efficiency_miles_per_gallon
 FROM 
-    "swiftroute_iceberg"."gold_route_performance"
+    "swiftroute_gold"."gold_route_performance"
 WHERE 
     total_trips >= 25
 ORDER BY 
@@ -191,7 +191,7 @@ SELECT
     on_time_rate,
     ROUND(avg_detention_minutes, 2) AS avg_detention_minutes
 FROM 
-    "swiftroute_iceberg"."gold_facility_performance"
+    "swiftroute_gold"."gold_facility_performance"
 ORDER BY 
     avg_detention_minutes DESC
 LIMIT 10;
