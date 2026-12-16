@@ -56,7 +56,8 @@ def land_batch(batch_dir: Path, bronze_dir: Path, expected_tables: Iterable[str]
             raise ValueError(f"{src} has no header row: the extract is broken, not empty")
         dest_dir = Path(bronze_dir) / table / f"batch_id={batch_id}"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest_dir / src.name)
+        # copyfile, not copy2: copying permissions/timestamps fails on some mounts (e.g. Databricks Volumes)
+        shutil.copyfile(src, dest_dir / src.name)
 
         manifest = {
             "batch_id": batch_id,
