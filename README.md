@@ -1,234 +1,235 @@
-# SwiftRoute Logistics: Cloud Lakehouse & Automated Data Pipeline
+# SwiftRoute Logistics: Incremental Lakehouse Pipeline
 
 [![CI/CD Pipeline](https://github.com/SharanyaV25-dev/swift-route-logistics-data-engineering/actions/workflows/ci_cd_pipeline.yml/badge.svg)](https://github.com/SharanyaV25-dev/swift-route-logistics-data-engineering/actions)
-![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)
-![PySpark](https://img.shields.io/badge/PySpark-AWS%20Glue-orange.svg)
-![Apache Iceberg](https://img.shields.io/badge/Lakehouse-Apache%20Iceberg%20v2-teal.svg)
-![Apache Airflow](https://img.shields.io/badge/Orchestration-Apache%20Airflow%202.10-017CEE.svg)
+![PySpark](https://img.shields.io/badge/PySpark-3.5-orange.svg)
+![AWS Glue](https://img.shields.io/badge/AWS-Glue%205.1-FF9900.svg)
+![Apache Iceberg](https://img.shields.io/badge/Apache%20Iceberg-v2-teal.svg)
+![Apache Airflow](https://img.shields.io/badge/Airflow-2.10-017CEE.svg)
+![Databricks](https://img.shields.io/badge/Databricks-Delta%20Lake-FF3621.svg)
 
-An enterprise-grade cloud data engineering pipeline simulating a high-throughput logistics and fleet management platform (**350,000+ records across 8 operational tables**). The lakehouse implements a **Medallion Architecture** using **AWS Glue (PySpark)** and **Apache Iceberg**, orchestrated via **Dockerized Apache Airflow**, protected by **6 automated defensive engineering & financial reconciliation tests**, and continuously deployed through **GitHub Actions**.
+A PySpark batch pipeline for a trucking company. It loads daily extracts of 8 tables (about 353,000 rows in the first batch), keeps the newest valid version of every record, quarantines bad rows, and builds 8 reporting tables.
+
+**The same PySpark package ran on a laptop, on AWS Glue and on Databricks, and gave the same row counts and revenue each time.** This is a personal project built on synthetic data.
+
+| | Result | Proof |
+|---|---|---|
+| **AWS** | Both batches ran end to end with Airflow, Glue, Iceberg and Athena | [AWS evidence](docs/evidence/aws/README.md) |
+| **Databricks** | Same package on Delta Lake and Unity Catalog; only the settings changed | [Databricks evidence](docs/evidence/databricks/README.md) |
+| **Safe to re-run** | Running batch 2 again changed 0 rows and created no new table version | [Databricks evidence](docs/evidence/databricks/README.md) |
+| **Tests** | 53 tests; 15 of them run against real Iceberg tables | [`tests/`](tests) |
 
 ---
 
-## Business Problem & Key Analytical Questions Answered
+## Architecture
 
-In logistics and supply chain networks, shipment and tracking telemetry arrives fragmented across multiple disparate sources with frequent network retries, out-of-order delivery scans, late status corrections, and schema inconsistencies. 
+```mermaid
+flowchart TB
+    SRC["Daily CSV extracts: 8 tables"]
+    GH["GitHub Actions<br/>tests, then uploads code to S3"]
+    AIR["Apache Airflow<br/>runs every step in order"]
 
-SwiftRoute ingests, validates, and models raw logistics feeds into ACID-compliant **Apache Iceberg Gold Marts** queried via **Amazon Athena** to answer critical operational KPIs:
-1. **Revenue & Financial Integrity:** What is the exact recognized freight revenue per customer and load after accounting for late order cancellations and multi-leg transit fan-outs?
-2. **Carrier & Route SLA Performance:** Which origin-to-destination routes fall below on-time delivery SLAs or exhibit degraded fuel efficiency (MPG)?
-3. **Facility Detention Bottlenecks:** Which warehouse facilities generate the highest truck detention times (in minutes), including late-arriving facility scan telemetry?
+    subgraph ONE["Step 1: build Silver"]
+        direction LR
+        BRONZE[("Bronze<br/>raw CSV on S3")] --> SILVER_JOB["Glue job<br/>clean, check, MERGE"]
+        SILVER_JOB --> SILVER[("Silver<br/>8 Iceberg tables")]
+        SILVER_JOB --> QUAR[("Quarantine<br/>bad rows + reason")]
+        SILVER --> GATE["Athena check<br/>rows and unique keys"]
+    end
 
----
+    subgraph TWO["Step 2: build Gold (only if the check passes)"]
+        direction LR
+        GOLD_JOB["Glue job<br/>build 8 marts"] --> GOLD[("Gold<br/>8 Iceberg marts")]
+        GOLD --> RECON["Athena check<br/>revenue equals Silver"]
+    end
 
-## Architecture Overview
+    SQL["SQL reports in Amazon Athena"]
 
-![SwiftRoute System Architecture](assets/pipeline_architecture.png)
+    SRC --> ONE
+    ONE --> TWO
+    TWO --> SQL
+    AIR -.-> ONE
+    AIR -.-> TWO
+    GH -.-> ONE
 
-```text
-                      ┌────────────────────────┐
-                      │  Raw Logistics Data    │
-                      │  (Batch CSV Streams)   │
-                      └───────────┬────────────┘
-                                  │
-                                  ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│ BRONZE ZONE (Amazon S3)                                                │
-│ • Immutable, raw source landed as ingested                             │
-│ • Isolated ingestion paths per operational domain entity               │
-│ • Empty-batch vs. schema-corruption detection at ingestion boundary    │
-└───────────────────────────────┬────────────────────────────────────────┘
-                                  │
-                                  ▼  [AWS Glue: PySpark Data Quality Engine]
-┌────────────────────────────────────────────────────────────────────────┐
-│ SILVER ZONE (Amazon S3 / Apache Iceberg)                               │
-│ • Recency window deduplication (ROW_NUMBER() OVER updated_at DESC)     │
-│ • Cancelled-load revenue restatement policy ($0.00 recognized revenue) │
-│ • Strict foreign key referential integrity checks (left anti-joins)    │
-│ • Corrupted & orphan records partitioned into S3 Quarantine prefixes   │
-└───────────────────────────────┬────────────────────────────────────────┘
-                                  │
-                                  ▼  [Airflow Quality Gate & Glue Gold ETL]
-┌────────────────────────────────────────────────────────────────────────┐
-│ GOLD ZONE (Amazon S3 / Apache Iceberg v2 Tables)                       │
-│ • Child-table pre-aggregation by load_id preventing 1:N join fan-out   │
-│ • Idempotent ACID MERGE INTO upserts protecting against duplicate runs │
-│ • Post-publish control total & primary-key grain reconciliation checks │
-└───────────────────────────────┬────────────────────────────────────────┘
-                                  │
-                                  ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│ SERVING & ANALYTICS                                                    │
-│ • Amazon Athena serverless SQL via AWS Glue Data Catalog               │
-│ • Operational BI KPIs, carrier SLAs, and facility detention analytics  │
-└────────────────────────────────────────────────────────────────────────┘
+    classDef bronze fill:#f3d9c0,stroke:#a0622d,color:#3b2410
+    classDef silver fill:#e3e7ec,stroke:#6b7785,color:#1f2933
+    classDef gold fill:#fbe9a7,stroke:#b8860b,color:#3d2e00
+    classDef bad fill:#f8d0d0,stroke:#b03030,color:#4a1010
+    classDef check fill:#d3e8fb,stroke:#2b6cb0,color:#10304f
+    class BRONZE bronze
+    class SILVER silver
+    class GOLD gold
+    class QUAR bad
+    class GATE,RECON check
 ```
 
----
+**Airflow runs the two Glue jobs and the two checks in order.** The checks query the published tables through Athena. If the first check fails, Gold is not built.
 
-## Engineering Reliability: Failure Scenarios Proven by Tests
+On Databricks, a [notebook](jobs/databricks/run_pipeline.py) runs the same package. A Volume replaces S3, Delta Lake replaces Iceberg, and Unity Catalog replaces the Glue Data Catalog.
 
-Every scenario runs the **real pipeline on real Iceberg tables** in
-[`tests/scenarios/test_two_batch_pipeline.py`](tests/scenarios/test_two_batch_pipeline.py),
-in CI on every push:
+### What happens to each row in Silver
 
-| # | Scenario | Expected behaviour (asserted) |
-|---|----------|-------------------------------|
-| 1 | Duplicate rows in a batch | Deterministic dedup, newest `updated_at` wins |
-| 2 | Invalid values / orphan foreign keys | Rows quarantined with a reason, per batch |
-| 3 | Revenue correction in a later batch | MERGE updates the row |
-| 4 | Load cancelled after the fact | Status updated, revenue restated to 0 |
-| 5 | Yesterday's rows re-sent | Not newer, so unchanged |
-| 6 | Newest correction is broken | Quarantined; last good version kept (dedup before validate) |
-| 7 | Bad row fixed in a later batch | Recovered as an insert |
-| 8 | Late-arriving event, early arrival | Old service date restated; early arrival counted on time |
-| 9 | Dimension change | Customer status updated |
-| 10 | Table with no changes (header-only file) | Valid empty batch |
-| 11 | Revenue control total | Silver = Gold after every batch |
-| 12 | Same batch processed twice | 0 rows changed, no new Iceberg snapshot, quarantine not doubled |
-| 13 | Broken feed (>5% rejected) | Batch fails **before** Silver is touched; rejects kept for inspection |
+```mermaid
+flowchart TD
+    A["Bronze rows of one batch"] --> B["Set types, clean IDs, remove duplicates<br/>(newest updated_at wins)"]
+    B --> D["Are the values valid, and do the parent records exist?"]
+    D -->|No| Q[("Quarantine<br/>with a reason")]
+    D -->|Yes| E["Compare with the Silver table"]
+    E -->|New key: insert| M[("Silver table")]
+    E -->|Newer version: update| M
+    E -->|Not newer| S["Skip"]
 
-## Table Grain & Data Quality Specification
-
-| Table | Layer | Exact Grain (One Row Represents) | Primary Key | Defensive Quality & Quarantine Rules |
-| :--- | :--- | :--- | :--- | :--- |
-| `loads` | Silver | One unique freight shipment | `load_id` | Quarantines null/negative `weight_lbs`/`revenue`, missing FKs (`customer_id`, `route_id`); zeroes `CANCELLED` load revenue |
-| `trips` | Silver | One physical truck dispatch leg | `trip_id` | Quarantines `idle_time_hours > actual_duration_hours` and orphan `load_id`/`driver_id`/`truck_id` via left anti-join |
-| `delivery_events` | Silver | One facility scan / milestone | `event_id` | Quarantines `actual_datetime < scheduled_datetime` and orphan `load_id`/`trip_id`/`facility_id` |
-| `gold_load_performance` | Gold | One shipment with pre-aggregated SLA metrics | `load_id` | Enforces 1:1 `load_id` uniqueness and 100% revenue control-total parity with Silver `loads` |
-| `gold_customer_performance` | Gold | One customer account summary | `customer_id` | Reconciled against Silver `loads` total revenue (`abs(diff) < $0.01`) |
-| `gold_daily_operations` | Gold | One calendar business date (`event_date`) | `event_date` | Restated by event time when late telemetry arrives |
-
----
-
-## Key Architectural Decisions & Trade-Offs
-
-* **Why Apache Iceberg v2 over Standard Hive-Style Parquet?** Logistics shipment statuses frequently mutate (`IN_TRANSIT` → `COMPLETED` or `CANCELLED`) and late facility scans arrive days after initial ingestion. Standard S3 Parquet requires expensive full-partition overwrites to update existing records. Apache Iceberg v2 provides row-level ACID `MERGE INTO` upserts, snapshot isolation, schema evolution, and time-travel auditability without partition write amplification.
-* **Why Scheduled Micro-Batch PySpark over Real-Time Streaming (Kafka/Flink)?** At a daily volume of ~350K records across operational tables, scheduled AWS Glue PySpark batch jobs orchestrated by Airflow satisfy operational SLA reporting windows at a fraction of the infrastructure cost and operational overhead of a 24/7 streaming cluster.
-* **Quarantine Pattern vs. Hard Fail on Row Corruption:** Rather than failing an entire batch when 1% of carrier records contain negative weights or orphaned foreign keys, the Silver quality engine routes malformed rows to partitioned S3 Quarantine prefixes (`s3://.../quarantine/`) for audit inspection while allowing valid records to proceed to Gold marts with 100% control-total reconciliation.
-
----
-
-## Tech Stack
-
-| Domain | Technology | Implementation Details |
-| :--- | :--- | :--- |
-| **Compute & Processing** | PySpark, AWS Glue (Serverless) | Distributed data transformations, recency window deduplication, and pre-aggregations |
-| **Storage & Lakehouse** | Amazon S3, Apache Iceberg v2 | Object storage with ACID `MERGE INTO` upserts, time travel, and schema evolution |
-| **Catalog & Serving** | AWS Glue Data Catalog, Amazon Athena | Centralized metadata schema repository and serverless Presto/Trino SQL engine |
-| **Orchestration** | Apache Airflow 2.10, Docker | DAG with bounded exponential-backoff retries, validation gates, and reconciliation tasks |
-| **DevOps & CI/CD** | GitHub Actions, Git | Automated Pytest gating blocking S3 script/DAG deployment on test failure |
-| **Testing** | Pytest, GitHub Actions | Unit tests (`tests/unit`) plus end-to-end failure scenarios on real Iceberg tables (`tests/scenarios`) |
-
----
-
-## Repository Structure
-
-```text
-swift-route-logistics-data-engineering/
-├── .github/
-│   └── workflows/
-│       └── ci_cd_pipeline.yml                            # Gated CI/CD workflow (Pytest -> AWS S3 sync)
-├── assets/
-│   └── pipeline_architecture.png                         # System architecture diagram
-├── dags/
-│   └── swiftroute_pipeline.py                            # Airflow DAG (Silver -> Validate -> Gold -> Reconcile)
-├── docs/
-│   ├── messiness_audit.csv                               # Audit log of injected synthetic defects
-│   └── silver_quality_report.csv                         # Row-count & timestamp audit report
-├── src/swiftroute/                                     # ALL pipeline logic, written once (local + Glue)
-│   ├── config.py                                         # Table specs (PK, casts, rules, FKs) + env settings
-│   ├── rules.py                                          # Business-rule predicates (valid/invalid split)
-│   ├── bronze.py                                         # Land each batch unchanged + manifest
-│   ├── silver.py                                         # Standardize -> dedup -> validate -> FK checks
-│   ├── pipeline.py                                       # Per-batch MERGE into Silver, Gold rebuild
-│   ├── gold.py                                           # One function per Gold mart (fan-out safe)
-│   ├── quality.py                                        # Grain checks + revenue reconciliation gates
-│   └── io.py                                             # Spark/Iceberg setup, read Bronze, write tables
-├── jobs/
-│   ├── local/run_pipeline.py                             # Runs Bronze -> Silver -> Gold on a laptop (local Iceberg)
-│   └── glue/silver_etl.py, gold_etl.py                   # Thin AWS Glue wrappers around src/swiftroute
-├── tests/
-│   ├── conftest.py                                       # Session-scoped local PySpark fixture
-│   ├── unit/                                             # Unit tests for rules, silver, gold, quality, bronze
-│   └── scenarios/                                        # Two-batch pipeline on real Iceberg: 13 failure scenarios
-├── docker-compose.yaml                                   # Local Airflow deployment configuration
-├── requirements.txt                                      # Python dependencies
-└── README.md
+    classDef bad fill:#f8d0d0,stroke:#b03030,color:#4a1010
+    classDef silver fill:#e3e7ec,stroke:#6b7785,color:#1f2933
+    class Q bad
+    class M silver
 ```
 
+Every batch must add up, or the run fails:
+
+`bronze rows = quarantined + duplicates + inserted + updated + unchanged`
+
+For the `loads` table in batch 2: `1,170 = 20 + 0 + 308 + 349 + 493`
+
 ---
 
-## Analytical Serving Layer (Sample Amazon Athena Queries)
+## Results
 
-### 1. Route SLA & Fuel Efficiency Analysis
+| | Batch 1 (first load) | Batch 2 (next day) |
+|---|---|---|
+| Rows received in `loads` | 50,500 | 1,170 |
+| Quarantined | 537 | 20 |
+| Inserted / updated / unchanged | 49,463 / 0 / 0 | 308 / 349 / 493 |
+| `loads` in Silver afterwards | 49,463 | 49,771 |
+| Revenue, the same in Silver and Gold | 152,261,512.13 | 152,774,574.83 |
+
+![Both Airflow runs succeeded](docs/evidence/aws/airflow_both_runs_success.png)
+
+---
+
+## Questions the Gold tables answer
+
+| Table | One row per | Example question |
+|---|---|---|
+| `gold_load_performance` | load | What did each shipment earn, and how many of its stops were on time? |
+| `gold_delivery_performance` | delivery event | Which stops were late? |
+| `gold_customer_performance` | customer | Which customers bring in the most revenue? |
+| `gold_route_performance` | route | Which routes use the most fuel per mile? |
+| `gold_facility_performance` | facility | Where do trucks wait the longest? |
+| `gold_driver_performance` | driver | How do drivers compare across their trips? |
+| `gold_truck_performance` | truck | How do trucks compare across their trips? |
+| `gold_daily_operations` | scheduled day | What share of each day's stops was on time? |
+
+<details>
+<summary>Example Athena query: facilities with the longest waiting time</summary>
 
 ```sql
-SELECT 
-    route_id,
-    origin_city,
-    destination_city,
-    total_trips,
-    ROUND(avg_trip_duration_hours, 2) AS avg_duration_hrs,
-    fuel_efficiency_miles_per_gallon
-FROM 
-    "swiftroute_gold"."gold_route_performance"
-WHERE 
-    total_trips >= 25
-ORDER BY 
-    fuel_efficiency_miles_per_gallon ASC;
-```
-
-### 2. Facility Congestion & Detention Bottlenecks
-
-```sql
-SELECT 
-    facility_id,
-    facility_name,
-    city,
-    state,
-    total_events,
-    on_time_rate,
-    ROUND(avg_detention_minutes, 2) AS avg_detention_minutes
-FROM 
-    "swiftroute_gold"."gold_facility_performance"
-ORDER BY 
-    avg_detention_minutes DESC
+SELECT facility_name, city, state, total_events,
+       ROUND(avg_detention_minutes, 2) AS avg_detention_minutes
+FROM swiftroute_gold.gold_facility_performance
+ORDER BY avg_detention_minutes DESC
 LIMIT 10;
 ```
 
+</details>
+
 ---
 
-## Local Setup & Reproducing All Engineering Proofs
+## Failure scenarios covered by tests
 
-### 1. Clone & Configure Environment
+These run the real pipeline on real Iceberg tables for every pull request. See [`test_two_batch_pipeline.py`](tests/scenarios/test_two_batch_pipeline.py).
+
+| Scenario | What the pipeline does |
+|---|---|
+| Duplicate rows in a batch | Keeps the newest version |
+| Invalid values or missing parent records | Quarantines the row with a reason |
+| Revenue corrected in a later batch | Updates the row |
+| Load cancelled later | Sets its revenue to 0 |
+| Yesterday's rows sent again | Changes nothing |
+| Newest correction is broken | Quarantines it and keeps the last good version |
+| Bad row fixed in a later batch | Inserts the clean version |
+| Event arrives days late | Corrects the figures for its original day |
+| Customer status changes | Updates the customer row |
+| File with a header but no rows | Accepts it as an empty batch |
+| Same batch processed twice | Changes 0 rows and creates no new snapshot |
+| More than 5% of a table's rows are bad | Stops before that Silver table is updated |
+
+[`test_airflow_checks.py`](tests/scenarios/test_airflow_checks.py) runs the SQL used by the Airflow checks, then duplicates a load and proves that the check catches it.
+
+---
+
+## Design decisions
+
+- **Iceberg instead of plain Parquet.** Loads get corrected and cancelled after they arrive. Iceberg supports `MERGE`, so the pipeline can update single records safely and query older versions.
+- **Remove duplicates before validating.** If the newest version of a record is broken, it goes to quarantine and Silver keeps the last good one. Validating first would let an older version in the same batch win without anyone noticing.
+- **Merge only real changes.** Unchanged rows are filtered out before the `MERGE`, so data files aren't rewritten for nothing.
+- **Rebuild Gold in full.** Late events change old days. At this size a full rebuild takes about 2 minutes on Glue and is simpler than tracking affected days.
+- **Aggregate before joining.** Delivery events are summed per load first. Joining them directly would repeat each load's revenue.
+- **Check in a second engine.** Spark writes the tables and Athena checks them, the way a report user would read them.
+- **Batch instead of streaming.** The source sends daily files, so a streaming system would add cost without giving fresher data.
+
+### Known limits
+
+- Dimension tables keep only the latest version (SCD Type 1), so a customer's earlier status isn't kept.
+- Silver tables are merged one at a time. If a later table fails, earlier ones are already updated. Re-running the batch is safe.
+- Airflow runs in Docker Compose and is started by hand. It isn't a scheduled production deployment.
+- Compaction and snapshot clean-up aren't automated yet.
+
+---
+
+## Tech stack
+
+| Purpose | Tools |
+|---|---|
+| Processing | PySpark on AWS Glue 5.1 and Databricks serverless |
+| Storage | Amazon S3 with Apache Iceberg; Delta Lake on Databricks |
+| Catalog and SQL | AWS Glue Data Catalog, Amazon Athena, Unity Catalog |
+| Orchestration | Apache Airflow 2.10 with Docker Compose |
+| Testing and deployment | pytest, GitHub Actions |
+
+---
+
+## Repository guide
+
+```text
+src/swiftroute/         All pipeline logic, written once
+  config.py               Table rules and settings for each platform
+  bronze.py               Lands each batch unchanged
+  rules.py, silver.py     Cleaning, validation and change detection
+  gold.py                 One function per Gold table
+  quality.py              Checks that stop the run
+  pipeline.py, io.py      Runs the steps; reads and writes tables
+jobs/                   Thin runners: local, glue, databricks
+dags/                   Airflow DAG and its Athena checks
+tests/unit              38 unit tests
+tests/scenarios         15 tests on real Iceberg tables
+data_generation/        Creates the synthetic data and the two batches
+docs/evidence/          Screenshots and results from AWS and Databricks
+```
+
+---
+
+## Run it yourself
+
+**You need:** Python 3.10 and Java 11 or 17. The first run downloads the Iceberg library.
 
 ```bash
-git clone [https://github.com/SharanyaV25-dev/swift-route-logistics-data-engineering.git](https://github.com/SharanyaV25-dev/swift-route-logistics-data-engineering.git)
+git clone https://github.com/SharanyaV25-dev/swift-route-logistics-data-engineering.git
 cd swift-route-logistics-data-engineering
-
 python -m venv venv
-# Windows PowerShell:
-.\venv\Scripts\activate
-# Linux/macOS:
-source venv/bin/activate
-
+source venv/bin/activate        # Windows PowerShell: .\venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-### 2. Run Medallion Pipeline & Control-Total Reconciliation
-
-```bash
-# one-time: build the two landing batches (needs the generated data, see data_generation/)
-python data_generation/make_batches.py
-
-python jobs/local/run_pipeline.py --reset             # batch 1 then batch 2, from scratch
-python jobs/local/run_pipeline.py --batch 2026-10-02  # re-run one batch: changes nothing (idempotent)
-python jobs/local/run_pipeline.py --stage gold        # rebuild Gold from current Silver
-```
-
-### 3. Run Unit Tests & All 6 Production Failure Simulations
-
-```bash
 python -m pytest tests/ -v
 ```
+
+The tests create their own small data, so they work straight after cloning.
+
+**Full local run.** Data files aren't stored in this repository. The generator needs 8 source CSV files in `data/SourceTables/`, and its libraries are listed in [`requirements-datagen.txt`](requirements-datagen.txt). Once `data/landing/` exists:
+
+```bash
+python jobs/local/run_pipeline.py --reset               # both batches, from scratch
+python jobs/local/run_pipeline.py --batch 2026-10-02    # run batch 2 again: nothing changes
+python jobs/local/run_pipeline.py --stage gold          # rebuild only the Gold tables
+```
+
+**Deployment.** Pull requests run the tests. A merge to `main` runs them again, then uploads the package, Glue scripts and DAGs to S3.
