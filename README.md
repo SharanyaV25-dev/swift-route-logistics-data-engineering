@@ -91,6 +91,57 @@ Every batch must add up, or the run fails:
 
 For the `loads` table in batch 2: `1,170 = 20 + 0 + 308 + 349 + 493`
 
+### How Gold is built
+
+```mermaid
+flowchart LR
+    subgraph SILVER["Silver"]
+        direction TB
+        L[("loads")]
+        T[("trips")]
+        E[("delivery_events")]
+        D[("5 dimension tables<br/>customers, routes, drivers,<br/>trucks, facilities")]
+    end
+
+    AGG["Count events per load<br/>before joining"]
+
+    subgraph GOLD["Gold: 8 marts, rebuilt every run"]
+        direction TB
+        G1["load_performance<br/>one row per load"]
+        G2["customer_performance"]
+        G3["route_performance"]
+        G4["driver_performance"]
+        G5["truck_performance"]
+        G6["facility_performance"]
+        G7["delivery_performance<br/>one row per event, no revenue"]
+        G8["daily_operations<br/>by scheduled day"]
+    end
+
+    CHECK["Checks<br/>one row per key in every mart<br/>revenue equals Silver"]
+
+    E --> AGG --> G1
+    L --> G1
+    L --> G2
+    L --> G3
+    T --> G3
+    T --> G4
+    T --> G5
+    E --> G6
+    E --> G7
+    E --> G8
+    D -. "adds names and details" .-> GOLD
+    GOLD --> CHECK
+
+    classDef silver fill:#e3e7ec,stroke:#6b7785,color:#1f2933
+    classDef gold fill:#fbe9a7,stroke:#b8860b,color:#3d2e00
+    classDef check fill:#d3e8fb,stroke:#2b6cb0,color:#10304f
+    class L,T,E,D silver
+    class G1,G2,G3,G4,G5,G6,G7,G8 gold
+    class CHECK check
+```
+
+**Why events are counted first:** a load has about 5 delivery events. Joining them to loads directly would repeat each load's revenue about 5 times. The revenue check would catch that, because Gold revenue must equal Silver revenue.
+
 ---
 
 ## Results
