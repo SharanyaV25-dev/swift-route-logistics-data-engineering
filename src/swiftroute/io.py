@@ -39,7 +39,7 @@ def local_spark(settings: Settings, app_name: str = "swiftroute-local") -> Spark
 
 
 def glue_spark_conf(settings: Settings) -> Dict[str, str]:
-    """Spark conf for an AWS Glue 4.0 job started with --datalake-formats iceberg."""
+    """Spark conf for an AWS Glue 5.1 job started with --datalake-formats iceberg."""
     conf = dict(_COMMON_CONF)
     conf.update({
         f"spark.sql.catalog.{CATALOG}.catalog-impl": "org.apache.iceberg.aws.glue.GlueCatalog",

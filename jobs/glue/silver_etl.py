@@ -3,7 +3,7 @@
 Arguments: --JOB_NAME, --batch_id (e.g. 2026-10-02).
 
 Thin wrapper: all logic lives in the `swiftroute` package, shipped to Glue
-as swiftroute.zip via --extra-py-files. Run with Glue 4.0 and
+as swiftroute.zip via --extra-py-files. Run with Glue 5.1 and
 --datalake-formats iceberg.
 """
 import sys
