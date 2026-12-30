@@ -1,7 +1,7 @@
 """AWS Glue job: Silver (Iceberg) -> Gold marts (Iceberg), with quality gates.
 
 Thin wrapper: all logic lives in the `swiftroute` package, shipped to Glue
-as swiftroute.zip via --extra-py-files. Run with Glue 4.0 and
+as swiftroute.zip via --extra-py-files. Run with Glue 5.1 and
 --datalake-formats iceberg. The job fails if a grain or revenue check fails.
 """
 import sys
